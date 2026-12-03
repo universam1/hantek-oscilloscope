@@ -72,8 +72,14 @@ pub struct MeasureSnapshot {
 pub fn snapshot(frame: &Frame, enabled: [bool; 2]) -> MeasureSnapshot {
     let ch1 = if enabled[0] { Some(&frame.ch1) } else { None };
     let ch2 = if enabled[1] { frame.ch2.as_ref() } else { None };
-    let m1 = ch1.map(measure_with_rising);
-    let m2 = ch2.map(measure_with_rising);
+    // I due canali sono indipendenti: si misurano in parallelo.
+    let (m1, m2) = match (ch1, ch2) {
+        (Some(a), Some(b)) => std::thread::scope(|s| {
+            let second = s.spawn(|| measure_with_rising(b));
+            (Some(measure_with_rising(a)), Some(second.join().expect("thread delle misure")))
+        }),
+        (a, b) => (a.map(measure_with_rising), b.map(measure_with_rising)),
+    };
     let (phase_deg, delay_s) = match (&m1, &m2) {
         (Some((_, a)), Some((_, b))) => (phase_from_rising(a, b), delay_from_rising(a, b)),
         _ => (None, None),

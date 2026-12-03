@@ -1,7 +1,7 @@
 //! Spettro e punti XY del frame più recente, pronti per il frontend (serde camelCase).
 
 use h6022_core::Frame;
-use h6022_dsp::Window;
+use h6022_dsp::{Waveform, Window};
 use h6022_dsp::spectrum::spectrum;
 use serde::{Deserialize, Serialize};
 
@@ -61,14 +61,9 @@ pub fn spectrum_view(frame: &Frame, enabled: [bool; 2], window: WindowName, max_
         enabled[0].then_some(&frame.ch1),
         if enabled[1] { frame.ch2.as_ref() } else { None },
     ];
-    let mut channels: [Option<ChannelSpectrum>; 2] = [None, None];
-    // Passo dei bin e Nyquist sono quelli del primo canale attivo.
-    let mut bin_hz = None;
-    for (i, wave) in waves.into_iter().enumerate() {
-        let Some(wave) = wave else { continue };
+    let one = |wave: &Waveform| {
         let full = spectrum(wave, window);
         let (group, dbv) = reduce_dbv(&full.dbv(), max_bins);
-        bin_hz.get_or_insert(full.bin_hz * group as f64);
         let peaks: Vec<PeakView> = full
             .peaks(5)
             .into_iter()
@@ -78,8 +73,19 @@ pub fn spectrum_view(frame: &Frame, enabled: [bool; 2], window: WindowName, max_
             })
             .collect();
         let thd_pct = peaks.first().and_then(|p| full.thd_pct(p.frequency));
-        channels[i] = Some(ChannelSpectrum { dbv, peaks, thd_pct });
-    }
+        (full.bin_hz * group as f64, ChannelSpectrum { dbv, peaks, thd_pct })
+    };
+    // I due canali sono indipendenti: si calcolano in parallelo.
+    let results = match waves {
+        [Some(a), Some(b)] => std::thread::scope(|s| {
+            let second = s.spawn(|| one(b));
+            [Some(one(a)), Some(second.join().expect("thread dello spettro"))]
+        }),
+        [a, b] => [a.map(one), b.map(one)],
+    };
+    // Passo dei bin e Nyquist sono quelli del primo canale attivo.
+    let bin_hz = results.iter().flatten().map(|r| r.0).next();
+    let channels = results.map(|r| r.map(|r| r.1));
     SpectrumView {
         sequence: frame.sequence,
         bin_hz: bin_hz.unwrap_or(0.0),
